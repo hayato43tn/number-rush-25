@@ -93,6 +93,21 @@ body{align-items:flex-start}
 .main-ranking-list{max-height:340px;min-height:44px;overflow:auto;overscroll-behavior:contain;scrollbar-gutter:stable}
 .main-ranking-list .ranking-entry{grid-template-columns:45px minmax(0,1fr) auto}
 @media(max-height:480px) and (orientation:landscape){.shared-history{grid-column:1/-1}}
+/* Per-attempt ranking and replay */
+.ranking-entry.replay-entry{width:100%;color:var(--ink);text-align:left;font:inherit;border:1px solid #526b70;padding:10px}
+.replay-entry:active{background:#385057}
+.ranking-entry .name{display:flex;flex-direction:column;gap:2px;min-width:0}
+.ranking-entry .name strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.replay-tag{font-weight:650;font-size:11px;color:var(--yellow);line-height:1.25}
+.replay-tag.old{color:var(--muted)}
+#replayDialog .dialog-header{margin-bottom:12px}
+#replayDialog .dashboard{grid-template-columns:1fr 1fr 1fr}
+#replayDialog .replay-board{aspect-ratio:1;height:auto;margin:12px 0;grid-template-rows:repeat(5,minmax(0,1fr))}
+#replayDialog .tile{font-size:clamp(18px,7vw,34px);pointer-events:none}
+#replayPlayer{font-weight:800;overflow-wrap:anywhere;margin:0 0 12px}
+#replayControls{align-items:center;margin-top:12px}
+#replaySpeed{background:#2c4249;border:1px solid #53696e;color:var(--ink);border-radius:10px;min-height:45px;font:inherit;padding:6px}
+#replayContent[hidden]{display:none}
 </style>
 </head>
 <body>
@@ -117,8 +132,8 @@ body{align-items:flex-start}
 <div class="actions"><button class="primary" id="start">スタート</button><button id="roomControl" class="room-control">友達と競う</button></div>
 <section class="history shared-history" aria-labelledby="mainRankingTitle">
 <div class="history-head"><h2 id="mainRankingTitle">共有ランキング</h2><button type="button" id="refreshMain" class="refresh-main">更新</button></div>
-<div class="ranking-meta"><span>上位100人・各自の自己ベスト</span><span id="rankingCount" role="status">読み込み中…</span></div>
-<div id="mainRankings" class="ranking-list main-ranking-list" aria-label="共有ランキング 上位100人"><div class="ranking-empty">順位を取得しています…</div></div>
+<div class="ranking-meta"><span>上位100件・同じ人も複数ランクイン</span><span id="rankingCount" role="status">読み込み中…</span></div>
+<div id="mainRankings" class="ranking-list main-ranking-list" aria-label="共有ランキング 上位100件"><div class="ranking-empty">順位を取得しています…</div></div>
 </section>
 </main>
 <dialog id="roomDialog">
@@ -134,14 +149,33 @@ body{align-items:flex-start}
   <div id="roomJoined" class="form-section" hidden>
     <div class="code-box"><div><span>ルームコード</span><strong id="activeCode"></strong></div><span id="activeName"></span></div>
     <div class="dialog-row"><button type="button" class="dialog-button" id="inviteRoom">招待リンクを共有</button><button type="button" class="dialog-button subtle" id="copyInvite">コピー</button></div>
-    <p class="room-note">クリアすると順位表に自己ベストが自動で登録されます。</p>
-    <div class="ranking-title"><span>ルームランキング</span><button type="button" class="dialog-button subtle" id="refreshRoom" style="width:auto;padding:6px 12px;min-height:36px">更新</button></div>
+    <p class="room-note">クリアするたびに記録が登録されます。上位5件はタップでリプレイできます。</p>
+    <div class="ranking-title"><span>ルームランキング（100件）</span><button type="button" class="dialog-button subtle" id="refreshRoom" style="width:auto;padding:6px 12px;min-height:36px">更新</button></div>
     <div id="roomRankings" class="ranking-list" aria-live="polite"></div>
     <button type="button" class="dialog-button" id="retryScore" hidden style="display:none">記録送信を再試行</button>
     <button type="button" class="dialog-button" id="playRoom">ゲームへ</button>
     <button type="button" class="dialog-button leave" id="leaveRoom">ルームから退出</button>
   </div>
   <p class="room-note" id="roomMessage" role="status" style="margin-top:10px"></p>
+</dialog>
+<dialog id="replayDialog" aria-labelledby="replayTitle">
+  <div class="dialog-header"><h2 id="replayTitle">リプレイ</h2><button class="close" id="closeReplay" type="button" aria-label="リプレイを閉じる">×</button></div>
+  <p id="replayMessage" class="room-note" role="status"></p>
+  <div id="replayContent" hidden>
+    <p id="replayPlayer"></p>
+    <div class="dashboard">
+      <div class="stat next"><label>次の数字</label><strong id="replayNext">1</strong></div>
+      <div class="stat"><label>タイム</label><strong><span id="replayTime">0.000</span><small>秒</small></strong></div>
+      <div class="stat"><label>ミス</label><strong id="replayMisses">0</strong></div>
+    </div>
+    <div id="replayBoard" class="board replay-board" aria-label="リプレイ数字パネル"></div>
+    <div class="meter" aria-hidden="true"><div id="replayProgress"></div></div>
+    <div class="dialog-row" id="replayControls">
+      <button type="button" class="dialog-button" id="replayToggle">一時停止</button>
+      <button type="button" class="dialog-button subtle" id="replayRestart">最初から</button>
+      <select id="replaySpeed" aria-label="再生速度"><option value="0.5">0.5倍</option><option selected value="1">1倍</option><option value="2">2倍</option></select>
+    </div>
+  </div>
 </dialog>
 
 <script>
@@ -156,11 +190,15 @@ let soundOn=persisted.sound!==false;
 let state='idle',next=1,startTime=0,runFrame=0,runId=0,audioCtx=null,misses=0;
 let playerId=typeof persisted.playerId==='string'&&/^[a-f0-9]{32}$/.test(persisted.playerId)?persisted.playerId:Array.from(crypto.getRandomValues(new Uint8Array(16)),v=>v.toString(16).padStart(2,'0')).join('');
 let nickname=typeof persisted.nickname==='string'?persisted.nickname:'';
-let room=null,rankings=[],pendingScore=null,submitting=false,roomLoading=false,inviteMode=false;
+let room=null,rankings=[],submitting=false,roomLoading=false,inviteMode=false;
+let scoreQueue=Array.isArray(persisted.pendingScores)?persisted.pendingScores.filter(s=>s&&/^[A-Z2-9]{10}$/.test(s.code)&&/^[a-f0-9]{32}$/.test(s.attemptId)):[];
+let runBoard=[],runEvents=[],runReplayValid=true,renderedRankingCode=null;
+const randomId=()=>Array.from(crypto.getRandomValues(new Uint8Array(16)),v=>v.toString(16).padStart(2,'0')).join('');
+const API_BASE=location.hostname==='hayato43tn.github.io'?'https://number-rush-25-oht.hyt-tani43.chatgpt.site':'';
 const dialog=el('roomDialog'),roomControl=el('roomControl');
 
 const format=ms=>(ms/1000).toFixed(3);
-function save(){try{localStorage.setItem(KEY,JSON.stringify({records,sound:soundOn,playerId,nickname,roomCode:room?.code||null}))}catch{}}
+function save(){try{localStorage.setItem(KEY,JSON.stringify({records,sound:soundOn,playerId,nickname,roomCode:room?.code||null,pendingScores:scoreQueue}))}catch{}}
 function syncSound(){el('sound').setAttribute('aria-pressed',String(soundOn));el('soundLabel').textContent=soundOn?'音 ON':'音 OFF';el('waves').setAttribute('d',soundOn?'M16 8a6 6 0 0 1 0 8m3-11a10 10 0 0 1 0 14':'M16 9l5 6m0-6-5 6')}
 function unlock(){if(!soundOn)return;try{if(!audioCtx){const AC=window.AudioContext||window.webkitAudioContext;if(AC)audioCtx=new AC()}if(audioCtx?.state==='suspended')audioCtx.resume().catch(()=>{});}catch{}}
 function tone(freq,dur,vol=0.09,delay=0,type='sine',endFreq=freq){
@@ -180,16 +218,16 @@ function populate(values,hide){board.replaceChildren(...values.map(n=>{const b=d
 function setProgress(n){bar.style.width=(n/25*100)+'%';meter.setAttribute('aria-valuenow',String(n));nextDisplay.textContent=n===25?'済':String(n+1)}
 function tick(){if(state!=='playing')return;timer.textContent=format(performance.now()-startTime);runFrame=requestAnimationFrame(tick)}
 function begin(){
-unlock();runId++;const id=runId;cancelAnimationFrame(runFrame);state='countdown';roomControl.disabled=true;next=1;misses=0;setProgress(0);timer.textContent='0.000';populate(makeNumbers(),true);startButton.textContent='キャンセル';startButton.classList.add('secondary');overlay.hidden=false;
+unlock();runId++;const id=runId;cancelAnimationFrame(runFrame);state='countdown';roomControl.disabled=true;next=1;misses=0;setProgress(0);timer.textContent='0.000';runBoard=makeNumbers();runEvents=[];runReplayValid=true;populate(runBoard,true);startButton.textContent='キャンセル';startButton.classList.add('secondary');overlay.hidden=false;
 const deadline=performance.now()+3000;let prior=0;
 function countdown(now){if(id!==runId||state!=='countdown')return;const rem=Math.max(0,Math.ceil((deadline-now)/1000));if(rem>0){if(rem!==prior){overlay.replaceChildren(Object.assign(document.createElement('div'),{className:'count',textContent:String(rem)}));prior=rem;playSound('count')}runFrame=requestAnimationFrame(countdown);return}
 state='playing';overlay.hidden=true;for(const b of board.children){b.classList.remove('hidden');b.disabled=false;b.textContent=b.dataset.number;b.setAttribute('aria-label',b.dataset.number)}startTime=performance.now();startButton.textContent='やり直す';playSound('go');tick()}
 runFrame=requestAnimationFrame(countdown);
 }
 function idle(){runId++;cancelAnimationFrame(runFrame);state='idle';roomControl.disabled=false;next=1;setProgress(0);timer.textContent='0.000';populate(makeNumbers(),true);overlay.hidden=false;overlay.innerHTML='<h2>1から25まで</h2><p>順番にタップ。<br>どこまでタイムを縮められる？</p>';startButton.textContent='スタート';startButton.classList.remove('secondary')}
-function finish(now){state='finished';roomControl.disabled=false;cancelAnimationFrame(runFrame);const elapsed=now-startTime;timer.textContent=format(elapsed);const newRecord=!records.length||elapsed<records[0];records.push(elapsed);records.sort((a,b)=>a-b);records=records.slice(0,10);save();updateRecords();playSound('finish');overlay.hidden=false;overlay.innerHTML='<h2>クリア！</h2><div class="result">'+format(elapsed)+'<small>秒</small></div><p class="'+(newRecord?'record':'')+'">'+(newRecord?'自己ベスト更新！':'ミス '+misses+' 回')+'</p>';startButton.textContent='もう一度';startButton.classList.remove('secondary');if(room){pendingScore={code:room.code,playerId,name:nickname,millis:Math.round(elapsed),misses};sendScore()}}
-function hit(target){if(state!=='playing'||!target||target.disabled)return;const n=Number(target.dataset.number);if(n!==next){misses++;playSound('error');target.classList.remove('error');void target.offsetWidth;target.classList.add('error');setTimeout(()=>target.classList.remove('error'),180);return}
-const now=performance.now();target.classList.remove('error');target.classList.add('used');target.textContent='';target.disabled=true;target.setAttribute('aria-label','クリア済み');next++;setProgress(n);if(n===25)finish(now);else playSound('tap')}
+function finish(now){state='finished';roomControl.disabled=false;cancelAnimationFrame(runFrame);const elapsed=now-startTime;timer.textContent=format(elapsed);const newRecord=!records.length||elapsed<records[0];records.push(elapsed);records.sort((a,b)=>a-b);records=records.slice(0,10);save();updateRecords();playSound('finish');overlay.hidden=false;overlay.innerHTML='<h2>クリア！</h2><div class="result">'+format(elapsed)+'<small>秒</small></div><p class="'+(newRecord?'record':'')+'">'+(newRecord?'自己ベスト更新！':'ミス '+misses+' 回')+'</p>';startButton.textContent='もう一度';startButton.classList.remove('secondary');if(room){const score={code:room.code,playerId,name:nickname,millis:Math.round(elapsed),misses,attemptId:randomId()};if(runReplayValid)score.replay={board:runBoard.slice(),events:runEvents.slice()};scoreQueue.push(score);save();sendScore()}}
+function hit(target){if(state!=='playing'||!target||target.disabled)return;const n=Number(target.dataset.number),now=performance.now();if(runReplayValid){if(runEvents.length<1000)runEvents.push([n,Math.round(now-startTime)]);else{runReplayValid=false;runEvents=[]}}if(n!==next){misses++;playSound('error');target.classList.remove('error');void target.offsetWidth;target.classList.add('error');setTimeout(()=>target.classList.remove('error'),180);return}
+target.classList.remove('error');target.classList.add('used');target.textContent='';target.disabled=true;target.setAttribute('aria-label','クリア済み');next++;setProgress(n);if(n===25)finish(now);else playSound('tap')}
 board.addEventListener('pointerdown',e=>{if(e.button!==0)return;const b=e.target.closest('.tile');if(b){e.preventDefault();hit(b)}});
 board.addEventListener('click',e=>{if(e.detail===0)hit(e.target.closest('.tile'))});
 startButton.addEventListener('click',()=>{if(state==='countdown')idle();else begin()});
@@ -198,24 +236,29 @@ function cleanCode(value){try{if(value.includes('://'))value=new URL(value).sear
 async function api(path,body){
  const settings=body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)};
  const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),12000);
- try{const response=await fetch('https://number-rush-25-oht.hyt-tani43.chatgpt.site'+path,{...settings,credentials:'omit',signal:controller.signal});const data=await response.json();if(!response.ok)throw new Error(data.error||'通信に失敗しました');return data}catch(error){if(error.name==='AbortError')throw new Error('通信がタイムアウトしました');throw error}finally{clearTimeout(timeout)}
+ try{const response=await fetch(API_BASE+path,{...settings,credentials:'omit',signal:controller.signal});const data=await response.json();if(!response.ok)throw new Error(data.error||'通信に失敗しました');return data}catch(error){if(error.name==='AbortError')throw new Error('通信がタイムアウトしました');throw error}finally{clearTimeout(timeout)}
 }
 function message(text='',error=false){el('roomMessage').textContent=text;el('roomMessage').classList.toggle('error',error)}
 function banner(text=''){el('roomBanner').hidden=!room;document.querySelector('.shell').classList.toggle('has-room',!!room);el('roomBannerLabel').textContent=room?'ルーム '+room.code:'';el('roomBannerState').textContent=text||nickname;roomControl.textContent=room?'ルーム順位':'友達と競う'}
 function activeRankingCode(){const code=room?.code||cleanCode(new URL(location.href).searchParams.get('room')||'BUCWDBVWBP');return /^[A-Z2-9]{10}$/.test(code)?code:'BUCWDBVWBP'}
 function renderRankList(target, rows){
  const previousScroll=target.scrollTop;
- const entries=(Array.isArray(rows)?rows:[]).slice(0,100).map(r=>{const item=document.createElement('div');item.className='ranking-entry';
+ const code=renderedRankingCode;
+ const entries=(Array.isArray(rows)?rows:[]).slice(0,100).map(r=>{
+ const available=Number(r.rank)<=5&&typeof r.replayId==='string'&&!!code;
+ const item=document.createElement(available?'button':'div');item.className='ranking-entry'+(available?' replay-entry':'');
+ if(available){item.type='button';item.addEventListener('click',()=>openReplay(code,r.replayId));}
  const position=document.createElement('span');position.className='position';position.textContent=r.rank+'位';
- const name=document.createElement('span');name.className='name';name.textContent=r.name;
+ const name=document.createElement('span');name.className='name';const label=document.createElement('strong');label.textContent=r.name;name.append(label);
+ if(Number(r.rank)<=5){const tag=document.createElement('span');tag.className='replay-tag'+(available?'':' old');tag.textContent=available?'▶ リプレイ':'リプレイなし';name.append(tag)}
  const score=document.createElement('span');score.className='score';score.textContent=format(r.millis)+' 秒';
  item.append(position,name,score);return item});
  if(!entries.length){const empty=document.createElement('div');empty.className='ranking-empty';empty.textContent='まだ記録がありません。最初のタイムを残そう！';entries.push(empty)}
  target.replaceChildren(...entries);target.scrollTop=previousScroll;
 }
 function renderRoom(){
- el('roomSetup').hidden=!!room;el('roomSetup').classList.toggle('invite-mode',inviteMode);el('joinRoom').textContent=inviteMode?'参加して遊ぶ':'ルームに参加';el('roomJoined').hidden=!room;el('retryScore').style.display=pendingScore&&!submitting&&room&&pendingScore.code===room.code?'block':'none';
- if(!roomLoading)el('rankingCount').textContent=rankings.length>=100?'100人を表示':rankings.length+'人';
+ el('roomSetup').hidden=!!room;el('roomSetup').classList.toggle('invite-mode',inviteMode);el('joinRoom').textContent=inviteMode?'参加して遊ぶ':'ルームに参加';el('roomJoined').hidden=!room;el('retryScore').hidden=!scoreQueue.length||submitting||!room;el('retryScore').style.display=el('retryScore').hidden?'none':'block';
+ if(!roomLoading)el('rankingCount').textContent=rankings.length>=100?'100件を表示':rankings.length+'件';
  renderRankList(el('mainRankings'),rankings);
  if(!room)return;
  el('activeCode').textContent=room.code;el('activeName').textContent=nickname;
@@ -224,7 +267,7 @@ function renderRoom(){
 function roomBusy(value){roomLoading=value;el('createRoom').disabled=value;el('joinRoom').disabled=value;el('refreshRoom').disabled=value;el('refreshMain').disabled=value}
 
 function setRoom(code,data,name){
- room={code};nickname=name;rankings=data.rankings||[];pendingScore=null;
+ room={code};nickname=name;rankings=data.rankings||[];renderedRankingCode=code;
  const url=new URL(location.href);url.searchParams.set('room',code);history.replaceState(null,'',url);save();banner();renderRoom();message('ルームに参加しました。友達にリンクを送れます。');
 }
 async function createOrJoin(create){
@@ -234,16 +277,16 @@ async function createOrJoin(create){
 }
 async function refreshRoom(silent=false){
  if(roomLoading||submitting)return;const code=activeRankingCode();roomBusy(true);el('rankingCount').textContent='更新中…';if(!silent&&dialog.open)message('順位を更新中…');
- try{const data=await api('/api/rooms/'+code);if(activeRankingCode()!==code)return;rankings=Array.isArray(data.rankings)?data.rankings:[];if(!silent&&dialog.open)message('順位を更新しました');renderRoom()}
+ try{const data=await api('/api/rooms/'+code);if(activeRankingCode()!==code)return;rankings=Array.isArray(data.rankings)?data.rankings:[];renderedRankingCode=code;if(!silent&&dialog.open)message('順位を更新しました');renderRoom()}
  catch(e){el('rankingCount').textContent='更新に失敗';if(!silent&&dialog.open)message(e.message,true)}
- finally{roomBusy(false);if(el('rankingCount').textContent==='更新中…')el('rankingCount').textContent=rankings.length>=100?'100人を表示':rankings.length+'人'}
+ finally{roomBusy(false);if(el('rankingCount').textContent==='更新中…')el('rankingCount').textContent=rankings.length>=100?'100件を表示':rankings.length+'件'}
 }
 
 async function sendScore(){
- if(!pendingScore||submitting)return;const score=pendingScore;submitting=true;banner('記録を送信中…');renderRoom();
- try{const data=await api('/api/rooms/'+score.code+'/scores',score);if(room?.code===score.code){rankings=data.rankings;banner('記録登録済み');message('記録を登録しました！');renderRoom()}if(pendingScore===score)pendingScore=null}
+ if(!scoreQueue.length||submitting)return;const score=scoreQueue[0];submitting=true;let submitted=false;if(room?.code===score.code)banner('記録を送信中…');renderRoom();
+ try{const data=await api('/api/rooms/'+score.code+'/scores',score);scoreQueue.shift();submitted=true;save();if(room?.code===score.code){rankings=data.rankings;renderedRankingCode=score.code;banner('記録登録済み');message('記録を登録しました！')}}
  catch(e){if(room?.code===score.code){banner('送信失敗・ルーム順位で再試行');message('記録を送信できませんでした。再試行してください。',true)}}
- finally{submitting=false;renderRoom();if(pendingScore&&pendingScore!==score&&room?.code===pendingScore.code)sendScore()}
+ finally{submitting=false;renderRoom();if(submitted&&scoreQueue.length)sendScore()}
 }
 function inviteUrl(){const url=new URL(location.href);url.search='';url.searchParams.set('room',room.code);url.hash='';return url.href}
 async function copyInvite(){
@@ -262,8 +305,47 @@ el('refreshMain').addEventListener('click',()=>refreshRoom());
 el('copyInvite').addEventListener('click',copyInvite);
 el('inviteRoom').addEventListener('click',async()=>{if(!room)return;if(navigator.share){try{await navigator.share({title:'NUMBER RUSH 25',text:'同じルームでタイムを競おう！',url:inviteUrl()});return}catch(e){if(e.name==='AbortError')return}}copyInvite()});
 el('retryScore').addEventListener('click',sendScore);
-el('leaveRoom').addEventListener('click',()=>{room=null;rankings=[];pendingScore=null;inviteMode=false;const url=new URL(location.href);url.searchParams.delete('room');history.replaceState(null,'',url);save();banner();renderRoom();message('ルームから退出しました');refreshRoom(true)});
-setInterval(()=>{if(document.visibilityState==='visible'&&state!=='playing'&&state!=='countdown')refreshRoom(true)},10000);
+el('leaveRoom').addEventListener('click',()=>{room=null;rankings=[];renderedRankingCode=null;inviteMode=false;const url=new URL(location.href);url.searchParams.delete('room');history.replaceState(null,'',url);save();banner();renderRoom();message('ルームから退出しました');refreshRoom(true)});
+setInterval(()=>{if(document.visibilityState==='visible'&&state!=='playing'&&state!=='countdown'){if(scoreQueue.length)sendScore();else refreshRoom(true)}},10000);
+window.addEventListener('online',()=>{if(scoreQueue.length)sendScore()});
+const replayDialog=el('replayDialog'),replayBoard=el('replayBoard');
+let replayToken=0,replayData=null,replayFrame=0,replayIndex=0,replayNextNumber=1,replayMistakes=0,replayElapsed=0,replayAnchor=0,replaySpeed=1,replayPlaying=false,replayTiles=new Map();
+function replayStop(){replayPlaying=false;cancelAnimationFrame(replayFrame)}
+function resetReplay(){
+ replayStop();replayIndex=0;replayNextNumber=1;replayMistakes=0;replayElapsed=0;replayTiles=new Map();
+ replayBoard.replaceChildren(...replayData.replay.board.map(n=>{const item=document.createElement('div');item.className='tile';item.textContent=n;replayTiles.set(n,item);return item}));
+ el('replayTime').textContent='0.000';el('replayNext').textContent='1';el('replayMisses').textContent='0';el('replayProgress').style.width='0%';el('replayToggle').textContent='再生';
+}
+function replayTick(now){
+ if(!replayPlaying||!replayData||!replayDialog.open)return;
+ replayElapsed=Math.min(replayData.millis,replayElapsed+Math.max(0,now-replayAnchor)*replaySpeed);replayAnchor=now;
+ const events=replayData.replay.events;
+ while(replayIndex<events.length&&events[replayIndex][1]<=replayElapsed){
+  const [n]=events[replayIndex++],tile=replayTiles.get(n);if(!tile)continue;
+  if(n===replayNextNumber){tile.classList.remove('error');tile.classList.add('used');tile.textContent='';replayNextNumber++;playSound(n===25?'finish':'tap')}
+  else{replayMistakes++;tile.classList.remove('error');void tile.offsetWidth;tile.classList.add('error');setTimeout(()=>tile.classList.remove('error'),180);playSound('error')}
+ }
+ el('replayTime').textContent=format(replayElapsed);el('replayNext').textContent=replayNextNumber===26?'済':String(replayNextNumber);el('replayMisses').textContent=String(replayMistakes);el('replayProgress').style.width=((replayNextNumber-1)/25*100)+'%';
+ if(replayElapsed>=replayData.millis){replayStop();el('replayToggle').textContent='もう一度';el('replayMessage').textContent='再生完了';return}
+ replayFrame=requestAnimationFrame(replayTick);
+}
+function replayPlay(){
+ if(!replayData)return;if(replayElapsed>=replayData.millis)resetReplay();
+ unlock();replayPlaying=true;replayAnchor=performance.now();el('replayToggle').textContent='一時停止';el('replayMessage').textContent='';replayFrame=requestAnimationFrame(replayTick);
+}
+async function openReplay(code,id){
+ if(state==='playing'||state==='countdown'||replayDialog.open)return;unlock();const token=++replayToken;replayStop();replayData=null;el('replayContent').hidden=true;el('replayMessage').textContent='読み込み中…';replayDialog.showModal();
+ try{const data=await api('/api/rooms/'+encodeURIComponent(code)+'/replays/'+encodeURIComponent(id));
+ if(token!==replayToken||!replayDialog.open)return;
+ if(!Array.isArray(data.replay?.board)||!Array.isArray(data.replay?.events)||data.replay.board.length!==25)throw new Error('再生データがありません');
+ replayData=data;replaySpeed=1;el('replaySpeed').value='1';el('replayPlayer').textContent=data.name+'  ／  '+format(data.millis)+' 秒';el('replayContent').hidden=false;resetReplay();replayPlay();
+ }catch(e){if(token===replayToken&&replayDialog.open)el('replayMessage').textContent=e.message||'再生できませんでした'}
+}
+el('closeReplay').addEventListener('click',()=>replayDialog.close());
+replayDialog.addEventListener('close',()=>{replayToken++;replayStop();replayData=null});
+el('replayToggle').addEventListener('click',()=>{if(replayPlaying){replayStop();el('replayToggle').textContent='再開';el('replayMessage').textContent='一時停止中'}else replayPlay()});
+el('replayRestart').addEventListener('click',()=>{if(replayData){resetReplay();replayPlay()}});
+el('replaySpeed').addEventListener('change',e=>{replaySpeed=Number(e.target.value)||1;replayAnchor=performance.now()});
 syncSound();updateRecords();idle();banner();
 const incoming=cleanCode(new URL(location.href).searchParams.get('room')||'BUCWDBVWBP');
 if(incoming&&/^[A-Z2-9]{10}$/.test(incoming)){
@@ -271,6 +353,7 @@ if(incoming&&/^[A-Z2-9]{10}$/.test(incoming)){
  else{inviteMode=true;el('roomCode').value=incoming;openRoom();refreshRoom(true)}
 }else if(persisted.roomCode&&nickname&&/^[A-Z2-9]{10}$/.test(persisted.roomCode)){room={code:persisted.roomCode};banner();renderRoom();refreshRoom(true)}
 
+if(scoreQueue.length)sendScore();
 </script>
 </body>
 </html>
