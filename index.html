@@ -82,6 +82,17 @@ dialog::backdrop{background:#071416c7}
 @media(max-height:720px){.room-control{min-height:48px}.room-banner{min-height:29px;padding:4px 8px}.shell.has-room .playfield{width:min(100%,calc(100dvh - 258px))}}
 @media(max-height:480px) and (orientation:landscape){.room-banner{display:none}.room-control{font-size:13px}}
 
+/* Keep the playfield stable while the shared leaderboard grows. */
+body{align-items:flex-start}
+.shell{margin-inline:auto}
+.shared-history{padding:14px}
+.shared-history .history-head h2{font-size:17px;color:var(--ink);font-weight:850}
+.shared-history .ranking-meta{display:flex;justify-content:space-between;align-items:center;gap:8px;margin:7px 0 10px;color:var(--muted);font-size:13px;line-height:1.4}
+.refresh-main{border:1px solid #52676c;background:#2c4249;color:var(--ink);border-radius:8px;min-height:36px;padding:7px 12px;font-size:14px;font-weight:750}
+.refresh-main:disabled{opacity:.55}
+.main-ranking-list{max-height:340px;min-height:44px;overflow:auto;overscroll-behavior:contain;scrollbar-gutter:stable}
+.main-ranking-list .ranking-entry{grid-template-columns:45px minmax(0,1fr) auto}
+@media(max-height:480px) and (orientation:landscape){.shared-history{grid-column:1/-1}}
 </style>
 </head>
 <body>
@@ -104,9 +115,10 @@ dialog::backdrop{background:#071416c7}
 </div>
 </div>
 <div class="actions"><button class="primary" id="start">スタート</button><button id="roomControl" class="room-control">友達と競う</button></div>
-<section class="history">
-<div class="history-head"><h2>自己ベスト TOP 3</h2><small>この端末に保存</small></div>
-<div class="records" id="records"></div>
+<section class="history shared-history" aria-labelledby="mainRankingTitle">
+<div class="history-head"><h2 id="mainRankingTitle">共有ランキング</h2><button type="button" id="refreshMain" class="refresh-main">更新</button></div>
+<div class="ranking-meta"><span>上位100人・各自の自己ベスト</span><span id="rankingCount" role="status">読み込み中…</span></div>
+<div id="mainRankings" class="ranking-list main-ranking-list" aria-label="共有ランキング 上位100人"><div class="ranking-empty">順位を取得しています…</div></div>
 </section>
 </main>
 <dialog id="roomDialog">
@@ -135,7 +147,7 @@ dialog::backdrop{background:#071416c7}
 <script>
 'use strict';
 const el=id=>document.getElementById(id);
-const board=el('board'),overlay=el('overlay'),startButton=el('start'),timer=el('timer'),nextDisplay=el('next'),bestDisplay=el('best'),bar=el('bar'),meter=el('meter'),recordsEl=el('records');
+const board=el('board'),overlay=el('overlay'),startButton=el('start'),timer=el('timer'),nextDisplay=el('next'),bestDisplay=el('best'),bar=el('bar'),meter=el('meter');
 const KEY='number-rush-25-v1';
 let persisted={};
 try{persisted=JSON.parse(localStorage.getItem(KEY)||'{}')||{}}catch{}
@@ -162,7 +174,7 @@ else if(kind==='go'){tone(960,.15,.09,0,'sine',960)}
 else if(kind==='finish'){tone(659,.16,.08,0,'sine');tone(830,.15,.08,.105,'sine');tone(1047,.25,.085,.21,'sine')}
 }
 el('sound').addEventListener('click',()=>{soundOn=!soundOn;save();syncSound();if(soundOn){unlock();playSound('tap')}});
-function updateRecords(){bestDisplay.textContent=records.length?format(records[0]):'—';recordsEl.replaceChildren(...[0,1,2].map(i=>{const rank=document.createElement('div');rank.className='rank';const label=document.createElement('span');label.textContent=(i+1)+'位';const val=document.createElement('b');val.textContent=records[i]!==undefined?format(records[i])+' s':'—';rank.append(label,val);return rank}))}
+function updateRecords(){bestDisplay.textContent=records.length?format(records[0]):'—'}
 function makeNumbers(){const a=Array.from({length:25},(_,i)=>i+1);for(let i=24;i>0;i--){const j=Math.floor(Math.random()*(i+1));[a[i],a[j]]=[a[j],a[i]]}return a}
 function populate(values,hide){board.replaceChildren(...values.map(n=>{const b=document.createElement('button');b.type='button';b.className='tile'+(hide?' hidden':'');b.dataset.number=n;b.textContent=hide?'':n;b.setAttribute('aria-label',hide?'':String(n));b.disabled=hide;return b}))}
 function setProgress(n){bar.style.width=(n/25*100)+'%';meter.setAttribute('aria-valuenow',String(n));nextDisplay.textContent=n===25?'済':String(n+1)}
@@ -190,19 +202,27 @@ async function api(path,body){
 }
 function message(text='',error=false){el('roomMessage').textContent=text;el('roomMessage').classList.toggle('error',error)}
 function banner(text=''){el('roomBanner').hidden=!room;document.querySelector('.shell').classList.toggle('has-room',!!room);el('roomBannerLabel').textContent=room?'ルーム '+room.code:'';el('roomBannerState').textContent=text||nickname;roomControl.textContent=room?'ルーム順位':'友達と競う'}
-function renderRoom(){
- el('roomSetup').hidden=!!room;el('roomSetup').classList.toggle('invite-mode',inviteMode);el('joinRoom').textContent=inviteMode?'参加して遊ぶ':'ルームに参加';el('roomJoined').hidden=!room;el('retryScore').style.display=pendingScore&&!submitting&&room&&pendingScore.code===room.code?'block':'none';
- if(!room)return;
- el('activeCode').textContent=room.code;el('activeName').textContent=nickname;
- const entries=rankings.map(r=>{const item=document.createElement('div');item.className='ranking-entry';
+function activeRankingCode(){const code=room?.code||cleanCode(new URL(location.href).searchParams.get('room')||'BUCWDBVWBP');return /^[A-Z2-9]{10}$/.test(code)?code:'BUCWDBVWBP'}
+function renderRankList(target, rows){
+ const previousScroll=target.scrollTop;
+ const entries=(Array.isArray(rows)?rows:[]).slice(0,100).map(r=>{const item=document.createElement('div');item.className='ranking-entry';
  const position=document.createElement('span');position.className='position';position.textContent=r.rank+'位';
  const name=document.createElement('span');name.className='name';name.textContent=r.name;
  const score=document.createElement('span');score.className='score';score.textContent=format(r.millis)+' 秒';
  item.append(position,name,score);return item});
  if(!entries.length){const empty=document.createElement('div');empty.className='ranking-empty';empty.textContent='まだ記録がありません。最初のタイムを残そう！';entries.push(empty)}
- el('roomRankings').replaceChildren(...entries);
+ target.replaceChildren(...entries);target.scrollTop=previousScroll;
 }
-function roomBusy(value){roomLoading=value;el('createRoom').disabled=value;el('joinRoom').disabled=value;el('refreshRoom').disabled=value}
+function renderRoom(){
+ el('roomSetup').hidden=!!room;el('roomSetup').classList.toggle('invite-mode',inviteMode);el('joinRoom').textContent=inviteMode?'参加して遊ぶ':'ルームに参加';el('roomJoined').hidden=!room;el('retryScore').style.display=pendingScore&&!submitting&&room&&pendingScore.code===room.code?'block':'none';
+ if(!roomLoading)el('rankingCount').textContent=rankings.length>=100?'100人を表示':rankings.length+'人';
+ renderRankList(el('mainRankings'),rankings);
+ if(!room)return;
+ el('activeCode').textContent=room.code;el('activeName').textContent=nickname;
+ renderRankList(el('roomRankings'),rankings);
+}
+function roomBusy(value){roomLoading=value;el('createRoom').disabled=value;el('joinRoom').disabled=value;el('refreshRoom').disabled=value;el('refreshMain').disabled=value}
+
 function setRoom(code,data,name){
  room={code};nickname=name;rankings=data.rankings||[];pendingScore=null;
  const url=new URL(location.href);url.searchParams.set('room',code);history.replaceState(null,'',url);save();banner();renderRoom();message('ルームに参加しました。友達にリンクを送れます。');
@@ -213,10 +233,12 @@ async function createOrJoin(create){
  roomBusy(true);message('接続しています…');try{const data=create?await api('/api/rooms',{}):await api('/api/rooms/'+code);setRoom(data.code,data,name);if(inviteMode){inviteMode=false;dialog.close();renderRoom()}}catch(e){message(e.message||'接続に失敗しました',true)}finally{roomBusy(false)}
 }
 async function refreshRoom(silent=false){
- if(!room||roomLoading)return;const code=room.code;roomBusy(true);if(!silent)message('順位を更新中…');
- try{const data=await api('/api/rooms/'+code);if(room?.code!==code)return;rankings=data.rankings;renderRoom();if(!silent)message('順位を更新しました')}
- catch(e){if(!silent)message(e.message,true)}finally{roomBusy(false)}
+ if(roomLoading||submitting)return;const code=activeRankingCode();roomBusy(true);el('rankingCount').textContent='更新中…';if(!silent&&dialog.open)message('順位を更新中…');
+ try{const data=await api('/api/rooms/'+code);if(activeRankingCode()!==code)return;rankings=Array.isArray(data.rankings)?data.rankings:[];if(!silent&&dialog.open)message('順位を更新しました');renderRoom()}
+ catch(e){el('rankingCount').textContent='更新に失敗';if(!silent&&dialog.open)message(e.message,true)}
+ finally{roomBusy(false);if(el('rankingCount').textContent==='更新中…')el('rankingCount').textContent=rankings.length>=100?'100人を表示':rankings.length+'人'}
 }
+
 async function sendScore(){
  if(!pendingScore||submitting)return;const score=pendingScore;submitting=true;banner('記録を送信中…');renderRoom();
  try{const data=await api('/api/rooms/'+score.code+'/scores',score);if(room?.code===score.code){rankings=data.rankings;banner('記録登録済み');message('記録を登録しました！');renderRoom()}if(pendingScore===score)pendingScore=null}
@@ -236,16 +258,17 @@ el('playRoom').addEventListener('click',()=>dialog.close());
 el('createRoom').addEventListener('click',()=>createOrJoin(true));
 el('joinRoom').addEventListener('click',()=>createOrJoin(false));
 el('refreshRoom').addEventListener('click',()=>refreshRoom());
+el('refreshMain').addEventListener('click',()=>refreshRoom());
 el('copyInvite').addEventListener('click',copyInvite);
 el('inviteRoom').addEventListener('click',async()=>{if(!room)return;if(navigator.share){try{await navigator.share({title:'NUMBER RUSH 25',text:'同じルームでタイムを競おう！',url:inviteUrl()});return}catch(e){if(e.name==='AbortError')return}}copyInvite()});
 el('retryScore').addEventListener('click',sendScore);
-el('leaveRoom').addEventListener('click',()=>{room=null;rankings=[];pendingScore=null;inviteMode=false;const url=new URL(location.href);url.searchParams.delete('room');history.replaceState(null,'',url);save();banner();renderRoom();message('ルームから退出しました')});
-setInterval(()=>{if(dialog.open&&room)refreshRoom(true)},10000);
+el('leaveRoom').addEventListener('click',()=>{room=null;rankings=[];pendingScore=null;inviteMode=false;const url=new URL(location.href);url.searchParams.delete('room');history.replaceState(null,'',url);save();banner();renderRoom();message('ルームから退出しました');refreshRoom(true)});
+setInterval(()=>{if(document.visibilityState==='visible'&&state!=='playing'&&state!=='countdown')refreshRoom(true)},10000);
 syncSound();updateRecords();idle();banner();
 const incoming=cleanCode(new URL(location.href).searchParams.get('room')||'BUCWDBVWBP');
 if(incoming&&/^[A-Z2-9]{10}$/.test(incoming)){
  if(persisted.roomCode===incoming&&nickname){room={code:incoming};banner();renderRoom();refreshRoom(true)}
- else{inviteMode=true;el('roomCode').value=incoming;openRoom()}
+ else{inviteMode=true;el('roomCode').value=incoming;openRoom();refreshRoom(true)}
 }else if(persisted.roomCode&&nickname&&/^[A-Z2-9]{10}$/.test(persisted.roomCode)){room={code:persisted.roomCode};banner();renderRoom();refreshRoom(true)}
 
 </script>
